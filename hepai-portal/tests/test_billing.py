@@ -77,6 +77,46 @@ class StandardRecordTests(unittest.TestCase):
         self.assertEqual(out["usage"]["output"], 200)
         self.assertEqual(out["usage"]["reasoning"], 50)
 
+    def test_empty_breakdown_uses_scaled_estimated_components(self) -> None:
+        record = {
+            "payable_amount": 1.0,
+            "original_price": 1.0 / 0.3,
+            "standard_invoke_record": {
+                "input_tokens": 1000, "output_tokens": 100,
+                "cache_read_tokens": 2000, "cache_write_tokens": 0, "reasoning_tokens": 10,
+            },
+            "billing_basis": {"total_discount_rate": 0.3, "cost_breakdown": {}},
+        }
+        out = billing.settle_record(record, estimated_cost={
+            "input": 0.06, "output": 0.03, "cache_read": 0.03, "cache_write": 0.0, "total": 0.12,
+        })
+        total = 1.0 * 0.143
+        self.assertAlmostEqual(out["cost"]["total"], total, places=12)
+        comp_sum = sum(out["cost"][k] for k in ("input", "output", "cache_read", "cache_write"))
+        self.assertAlmostEqual(comp_sum, total, places=12)
+        self.assertAlmostEqual(out["cost"]["input"] / out["cost"]["output"], 2.0, places=9)
+
+    def test_empty_breakdown_without_estimate_keeps_total(self) -> None:
+        record = {
+            "payable_amount": 1.0,
+            "standard_invoke_record": {"input_tokens": 10, "output_tokens": 2},
+            "billing_basis": {"total_discount_rate": 0.3, "cost_breakdown": {}},
+        }
+        out = billing.settle_record(record)
+        self.assertAlmostEqual(out["cost"]["total"], 0.143, places=12)
+        self.assertEqual(sum(out["cost"][k] for k in ("input", "output", "cache_read", "cache_write")), 0.0)
+
+    def test_estimate_components_uses_usage_and_rates(self) -> None:
+        parts = billing.estimate_components(
+            {"input_tokens": 1_000_000, "output_tokens": 500_000,
+             "cache_read_tokens": 10_000_000, "cache_write_tokens": 0},
+            {"input": 2.0, "output": 8.0, "cache_read": 0.04, "cache_write": 2.0},
+        )
+        self.assertAlmostEqual(parts["input"], 2.0, places=12)
+        self.assertAlmostEqual(parts["output"], 4.0, places=12)
+        self.assertAlmostEqual(parts["cache_read"], 0.4, places=12)
+        self.assertAlmostEqual(parts["total"], 6.4, places=12)
+
 
 class LegacyRecordTests(unittest.TestCase):
     def test_legacy_breakdown_requires_discount_rate(self) -> None:
@@ -110,6 +150,43 @@ class PortalDateTests(unittest.TestCase):
         portal = _load("portal")
         self.assertEqual(portal.portal_date(dt.datetime(2026, 10, 29, 17, 30)), "2026-10-29")
         self.assertEqual(portal.portal_date(dt.date(2026, 10, 29)), "2026-10-29")
+
+    def test_batch_lookup_bounds_pages_and_matches_exactly(self) -> None:
+        import datetime as dt
+
+        portal = _load("portal")
+        pages: list[int] = []
+
+        def fake_portal_json(_token, _endpoint, *, body=None, timeout=30.0):
+            pages.append(int(body["page"]))
+            if body["page"] == 1:
+                items = [
+                    {"remarks": {"request_id": "req-a", "trace_id": "t-a"}, "payable_amount": 0.1},
+                    {"remarks": {"request_id": "req-other", "trace_id": "t-x"}, "payable_amount": 0.2},
+                ]
+            else:
+                items = [{"remarks": {"request_id": "req-b", "trace_id": "t-b"}, "payable_amount": 0.3}]
+            return {"items": items, "total": 1000, "page": body["page"], "page_size": body["page_size"]}
+
+        old = portal.portal_json
+        portal.portal_json = fake_portal_json
+        try:
+            moment = dt.datetime(2026, 12, 20, 0, 0, 0)
+            results = portal.find_invocations(
+                "tok",
+                [
+                    {"request_id": "req-a", "trace_id": "t-a", "requested_at": moment},
+                    {"request_id": "req-b", "trace_id": "t-b", "requested_at": moment},
+                    {"request_id": "req-missing", "trace_id": "t-m", "requested_at": moment},
+                ],
+                page_size=2, max_pages=2, use_cache=False,
+            )
+        finally:
+            portal.portal_json = old
+        self.assertEqual(pages, [1, 2])
+        self.assertEqual(results["req-a"]["payable_amount"], 0.1)
+        self.assertEqual(results["req-b"]["payable_amount"], 0.3)
+        self.assertIsNone(results["req-missing"])
 
 
 if __name__ == "__main__":

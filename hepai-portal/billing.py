@@ -71,6 +71,54 @@ def converted_breakdown(breakdown: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
+def estimate_components(usage: Mapping[str, Any], pricing: Mapping[str, Any]) -> dict[str, float]:
+    """USD cost components from a hook usage summary and provider rates (USD / 1M tokens)."""
+    def tokens(*keys: str) -> int:
+        for key in keys:
+            value = usage.get(key)
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                return value
+        return 0
+
+    def rate(key: str) -> float:
+        value = pricing.get(key)
+        if isinstance(value, (int, float)) and value == value and value >= 0:
+            return float(value)
+        return 0.0
+
+    input_tokens = tokens("input_tokens", "input", "prompt_tokens")
+    output_tokens = tokens("output_tokens", "output", "completion_tokens")
+    cache_read_tokens = tokens("cache_read_tokens", "cache_read")
+    cache_write_tokens = tokens("cache_write_tokens", "cache_write")
+    input_rate = rate("input")
+    cache_read_rate = rate("cache_read")
+    if cache_read_rate == 0 and input_rate > 0:
+        cache_read_rate = input_rate * 0.02
+    million = 1_000_000.0
+    parts = {
+        "input": input_tokens * input_rate / million,
+        "output": output_tokens * rate("output") / million,
+        "cache_read": cache_read_tokens * cache_read_rate / million,
+        "cache_write": cache_write_tokens * rate("cache_write") / million,
+    }
+    parts["total"] = sum(parts.values())
+    return parts
+
+
+def _scaled_estimated(estimated: Mapping[str, Any], total_usd: float) -> dict[str, float]:
+    """Scale estimated component amounts so their sum equals the authoritative total."""
+    keys = ("input", "output", "cache_read", "cache_write")
+    parts: dict[str, float] = {}
+    for key in keys:
+        value = estimated.get(key)
+        parts[key] = float(value) if isinstance(value, (int, float)) and value == value and value >= 0 else 0.0
+    subtotal = sum(parts.values())
+    if subtotal > 0 and total_usd > 0:
+        scale = total_usd / subtotal
+        parts = {key: value * scale for key, value in parts.items()}
+    return parts
+
+
 def settle_record(record: Mapping[str, Any], *, estimated_cost: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Normalize one ``invoke_records`` row into Hermes usage + USD costs + sidecar billing.
 
@@ -143,13 +191,17 @@ def settle_record(record: Mapping[str, Any], *, estimated_cost: Mapping[str, Any
             return cny * (_rate if _rate is not None else 1.0) * HEPAI_CNY_TO_USD
 
         has_breakdown = bool(breakdown)
-        cost = {
-            "input": usd(_component_cost(breakdown, ["prompt", "input"])) if has_breakdown else float(estimated.get("input") or 0),
-            "output": usd(_component_cost(breakdown, ["completion", "output", "internal_reasoning"])) if has_breakdown else float(estimated.get("output") or 0),
-            "cache_read": usd(_component_cost(breakdown, ["input_cache_read", "cache_read", "cacheRead"])) if has_breakdown else float(estimated.get("cache_read") or 0),
-            "cache_write": usd(_component_cost(breakdown, ["input_cache_write", "cache_write", "cacheWrite"])) if has_breakdown else float(estimated.get("cache_write") or 0),
-            "total": payable * HEPAI_CNY_TO_USD,
-        }
+        total_usd = payable * HEPAI_CNY_TO_USD
+        if has_breakdown:
+            components = {
+                "input": usd(_component_cost(breakdown, ["prompt", "input"])),
+                "output": usd(_component_cost(breakdown, ["completion", "output", "internal_reasoning"])),
+                "cache_read": usd(_component_cost(breakdown, ["input_cache_read", "cache_read", "cacheRead"])),
+                "cache_write": usd(_component_cost(breakdown, ["input_cache_write", "cache_write", "cacheWrite"])),
+            }
+        else:
+            components = _scaled_estimated(estimated, total_usd)
+        cost = {**components, "total": total_usd}
         billing = {
             "currency": "USD", "source_currency": "CNY", "exchange_rate": HEPAI_CNY_TO_USD,
             "total_discount_rate": rate_value,
@@ -284,21 +336,30 @@ def apply_actual_cost(session_id: str, cost_usd: float | None = None) -> bool:
     db = Path(home) / "state.db"
     if not db.exists() or not session_id:
         return False
-    # A session's calls settle one invoice at a time. Publishing a partial sum makes the
-    # UI (``actual || estimated``) hide the still-uninvoiced calls, so hold the authoritative
-    # value until every call of this session has an invoice, and fall back to the estimate.
+    # A session's calls settle one invoice at a time. While some are still pending,
+    # publish the already-settled subtotal (never zero it) so actual_cost keeps the
+    # invoiced portion visible; the final pass below promotes it to ``actual``.
     if pending_for_session(session_id):
+        total = sidecar_total(session_id) if cost_usd is None else float(cost_usd)
+        if total <= 0:
+            return False
         try:
             import sqlite3 as _sq
 
             conn = _sq.connect(str(db), timeout=10)
-            conn.execute("PRAGMA busy_timeout=5000")
-            conn.execute("UPDATE sessions SET actual_cost_usd = 0, cost_status = 'estimated' WHERE id = ?",
-                         (session_id,))
-            conn.execute("UPDATE session_model_usage SET actual_cost_usd = 0, cost_status = 'estimated'"
-                         " WHERE session_id = ?", (session_id,))
-            conn.commit()
-            conn.close()
+            try:
+                conn.execute("PRAGMA busy_timeout=5000")
+                conn.execute("UPDATE sessions SET actual_cost_usd = ?, cost_status = 'estimated' WHERE id = ?",
+                             (total, session_id))
+                for model, model_total in sidecar_by_model(session_id).items():
+                    conn.execute(
+                        "UPDATE session_model_usage SET actual_cost_usd = ?, cost_status = 'estimated'"
+                        " WHERE session_id = ? AND model = ? AND (task IS NULL OR task = '')",
+                        (model_total, session_id, model),
+                    )
+                conn.commit()
+            finally:
+                conn.close()
         except Exception:  # noqa: BLE001
             pass
         return False

@@ -19,6 +19,7 @@ from typing import Any, Mapping
 WEBSITE_ORIGIN = "https://ai.ihep.ac.cn"
 BILLING_BASE_URL = f"{WEBSITE_ORIGIN}/apiv2"
 INVOICE_CACHE_TTL_S = 30 * 24 * 3600
+DEFAULT_MAX_PAGES = 2
 
 
 class PortalHttpError(RuntimeError):
@@ -153,6 +154,89 @@ def cache_invoices(records: list[dict[str, Any]]) -> None:
 
 
 # ── Exact-ID search (findPortalInvocation) ───────────────────────────────
+def _match_invocation(item: dict[str, Any], request_id: str, trace_id: str | None) -> bool:
+    remarks = _object(item.get("remarks"))
+    if remarks.get("request_id") != request_id:
+        return False
+    if trace_id and remarks.get("trace_id") != trace_id:
+        return False
+    return True
+
+
+def _window_for(moment: datetime) -> tuple[str, str]:
+    return portal_date(moment - timedelta(days=1)), portal_date(moment + timedelta(days=1))
+
+
+def find_invocations(
+    access_token: str,
+    lookups: list[Mapping[str, Any]],
+    *,
+    page_size: int = 100,
+    max_pages: int | None = DEFAULT_MAX_PAGES,
+    use_cache: bool = True,
+    timeout: float = 30.0,
+) -> dict[str, dict[str, Any] | None]:
+    """Batch exact-ID search: one page scan serves every lookup sharing a date window."""
+    if not (1 <= page_size <= 100):
+        raise ValueError("Invalid HepAI billing page size")
+    if max_pages is not None and max_pages < 1:
+        raise ValueError("Invalid HepAI billing page limit")
+
+    results: dict[str, dict[str, Any] | None] = {}
+    groups: dict[tuple[str, str], dict[str, Mapping[str, Any]]] = {}
+    for lookup in lookups:
+        request_id = str(lookup.get("request_id") or "")
+        if not request_id:
+            continue
+        trace_id = lookup.get("trace_id")
+        if use_cache:
+            cached = cached_invoice(request_id, trace_id)
+            if cached:
+                results[request_id] = cached
+                continue
+        moment = lookup.get("requested_at") or datetime.now()
+        if isinstance(moment, (int, float)):
+            moment = datetime.fromtimestamp(moment)
+        if not isinstance(moment, datetime):
+            moment = datetime.now()
+        groups.setdefault(_window_for(moment), {})[request_id] = lookup
+
+    for (start, end), wanted in groups.items():
+        found: set[str] = set()
+        seen: list[dict[str, Any]] = []
+        page = 1
+        while max_pages is None or page <= max_pages:
+            payload = portal_json(
+                access_token,
+                "/portal/billing/invoke_records",
+                body={"page": page, "page_size": page_size, "start_date": start, "end_date": end},
+                timeout=timeout,
+            )
+            items = _items(payload, "invoke records")
+            seen.extend(items)
+            for item in items:
+                remarks = _object(item.get("remarks"))
+                request_id = remarks.get("request_id")
+                if not isinstance(request_id, str):
+                    continue
+                lookup = wanted.get(request_id)
+                if lookup is not None and _match_invocation(item, request_id, lookup.get("trace_id")):
+                    results[request_id] = item
+                    found.add(request_id)
+            if len(found) == len(wanted):
+                break
+            total = _finite(_object(payload).get("total"))
+            total_pages = max(1, int((total + page_size - 1) // page_size))
+            if len(items) < page_size or page >= total_pages:
+                break
+            page += 1
+        if use_cache and seen:
+            cache_invoices(seen)
+        for request_id in wanted:
+            results.setdefault(request_id, None)
+    return results
+
+
 def find_invocation(
     access_token: str,
     request_id: str,
@@ -160,49 +244,18 @@ def find_invocation(
     trace_id: str | None = None,
     requested_at: datetime | None = None,
     page_size: int = 100,
-    max_pages: int | None = None,
+    max_pages: int | None = DEFAULT_MAX_PAGES,
     use_cache: bool = True,
     timeout: float = 30.0,
 ) -> dict[str, Any] | None:
     if not request_id:
         raise ValueError("request_id is required")
-    if not (1 <= page_size <= 100):
-        raise ValueError("Invalid HepAI billing page size")
-    if max_pages is not None and max_pages < 1:
-        raise ValueError("Invalid HepAI billing page limit")
-    if use_cache:
-        cached = cached_invoice(request_id, trace_id)
-        if cached:
-            return cached
-
-    moment = requested_at or datetime.now()
-    start = portal_date(moment - timedelta(days=1))
-    end = portal_date(moment + timedelta(days=1))
-    seen: list[dict[str, Any]] = []
-    page = 1
-    while max_pages is None or page <= max_pages:
-        payload = portal_json(
-            access_token,
-            "/portal/billing/invoke_records",
-            body={"page": page, "page_size": page_size, "start_date": start, "end_date": end},
-            timeout=timeout,
-        )
-        items = _items(payload, "invoke records")
-        seen.extend(items)
-        for item in items:
-            remarks = _object(item.get("remarks"))
-            if remarks.get("request_id") != request_id:
-                continue
-            if trace_id and remarks.get("trace_id") != trace_id:
-                continue
-            if use_cache:
-                cache_invoices(seen)
-            return item
-        total = _finite(_object(payload).get("total"))
-        total_pages = max(1, int((total + page_size - 1) // page_size))
-        if len(items) < page_size or page >= total_pages:
-            if use_cache:
-                cache_invoices(seen)
-            return None
-        page += 1
-    return None
+    results = find_invocations(
+        access_token,
+        [{"request_id": request_id, "trace_id": trace_id, "requested_at": requested_at}],
+        page_size=page_size,
+        max_pages=max_pages,
+        use_cache=use_cache,
+        timeout=timeout,
+    )
+    return results.get(request_id)

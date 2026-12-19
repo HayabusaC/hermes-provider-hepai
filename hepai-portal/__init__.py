@@ -27,6 +27,7 @@ from .billing import HEPAI_CNY_TO_USD
 
 SETTLE_MAX_BACKOFF_S = 3600
 WORKER_INTERVAL_S = 45
+PENDING_TTL_S = 24 * 3600
 _worker_started = threading.Event()
 _worker_lock = threading.Lock()
 
@@ -78,45 +79,129 @@ def _backoff_seconds(attempts: int) -> float:
     return min(WORKER_INTERVAL_S * (2 ** min(attempts, 6)), SETTLE_MAX_BACKOFF_S)
 
 
-def settle_pending(limit: int = 5, *, verbose: bool = False, force: bool = False) -> dict[str, int]:
+def _stale_path() -> Path:
+    return _home() / "cache" / "hepai-billing" / "stale.json"
+
+
+def _archive_stale(entries: list[dict[str, Any]]) -> None:
+    if not entries:
+        return
+    path = _stale_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        existing: list[dict[str, Any]] = []
+        if path.exists():
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                existing = data
+        now = time.time()
+        for entry in entries:
+            archived = dict(entry)
+            archived["status"] = "stale"
+            archived["stale_at"] = now
+            existing.append(archived)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(existing[-1000:], ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp.replace(path)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _estimate_cost_parts(model: str, usage: Any) -> dict[str, Any]:
+    """USD component estimate from hook usage + provider catalogue rates."""
+    try:
+        pricing = None
+        try:
+            from providers import get_provider_profile
+
+            profile = get_provider_profile("hepai")
+            if profile is not None:
+                pricing = profile.get_model_pricing(model)
+        except Exception:  # noqa: BLE001
+            pricing = None
+        if not isinstance(pricing, dict) or not isinstance(usage, dict):
+            return {}
+        parts = billing.estimate_components(usage, pricing)
+        if parts.get("total", 0) > 0:
+            parts["pricing_version"] = "hepai-catalog"
+            return parts
+    except Exception:  # noqa: BLE001
+        pass
+    return {}
+
+
+def settle_pending(limit: int = 5, *, verbose: bool = False, force: bool = False,
+                   max_pages: int | None = None) -> dict[str, int]:
     """Try to settle queued calls; exact request-id match only.
 
     A miss is never fatal: HepAI's invoice list lags, so the record stays queued with
-    exponential backoff (``force`` ignores it, e.g. ``hermes hepai-settle``).
+    exponential backoff (``force`` ignores it, e.g. ``hermes hepai-settle``). The
+    lookup is batched per date window and bounded to the newest pages, so one slow
+    portal query serves every due entry instead of scanning the whole day per call.
     """
     entries = _read_pending()
     if not entries:
         return {"settled": 0, "pending": 0, "failed": 0}
     now = time.time()
+    active: list[dict[str, Any]] = []
+    stale: list[dict[str, Any]] = []
+    for entry in entries:
+        requested_at = float(entry.get("requested_at") or now)
+        if now - requested_at > PENDING_TTL_S and entry.get("status") != "settled":
+            stale.append(entry)
+        else:
+            active.append(entry)
+    if stale:
+        _archive_stale(stale)
+        _write_pending(active)
+    if not active:
+        return {"settled": 0, "pending": 0, "failed": 0}
+
     token = sso.current_access_token()
     if not token:
-        return {"settled": 0, "pending": len(entries), "failed": 0}
+        return {"settled": 0, "pending": len(active), "failed": 0}
+
+    due: list[dict[str, Any]] = []
+    deferred: list[dict[str, Any]] = []
+    for entry in active:
+        if len(due) < limit and (force or float(entry.get("next_attempt_at") or 0) <= now):
+            due.append(entry)
+        else:
+            deferred.append(entry)
+    if not due:
+        _write_pending(active)
+        return {"settled": 0, "pending": len(active), "failed": 0}
+
+    lookups = [{
+        "request_id": str(entry.get("request_id") or ""),
+        "trace_id": entry.get("trace_id"),
+        "requested_at": (datetime.fromtimestamp(entry["requested_at"])
+                         if entry.get("requested_at") else None),
+    } for entry in due]
+    pages = max_pages if max_pages is not None else (6 if force else portal.DEFAULT_MAX_PAGES)
+    try:
+        records = portal.find_invocations(token, lookups, max_pages=pages)
+    except portal.PortalHttpError as exc:
+        if exc.status in (401, 403):
+            sso.current_access_token(force_refresh=True)
+        else:
+            for entry in due:
+                entry["attempts"] = int(entry.get("attempts") or 0) + 1
+                entry["next_attempt_at"] = time.time() + _backoff_seconds(entry["attempts"])
+        _write_pending(active)
+        return {"settled": 0, "pending": len(active), "failed": 0}
+    except Exception:  # noqa: BLE001
+        for entry in due:
+            entry["attempts"] = int(entry.get("attempts") or 0) + 1
+            entry["next_attempt_at"] = time.time() + _backoff_seconds(entry["attempts"])
+        _write_pending(active)
+        return {"settled": 0, "pending": len(active), "failed": 0}
 
     settled = failed = 0
     remaining: list[dict[str, Any]] = []
-    for entry in entries:
-        if settled + failed >= limit:
-            remaining.append(entry)
-            continue
-        if not force and float(entry.get("next_attempt_at") or 0) > now:
-            remaining.append(entry)
-            continue
+    for entry in due:
         request_id = str(entry.get("request_id") or "")
-        try:
-            record = portal.find_invocation(
-                token, request_id, trace_id=entry.get("trace_id"),
-                requested_at=(datetime.fromtimestamp(entry["requested_at"])
-                              if entry.get("requested_at") else None),
-            )
-        except portal.PortalHttpError as exc:
-            if exc.status in (401, 403):
-                token = sso.current_access_token(force_refresh=True) or ""
-                remaining.append(entry)
-                continue
-            entry["attempts"] = int(entry.get("attempts") or 0) + 1
-            entry["next_attempt_at"] = time.time() + _backoff_seconds(entry["attempts"])
-            remaining.append(entry)
-            continue
+        record = records.get(request_id)
         if not record:
             entry["attempts"] = int(entry.get("attempts") or 0) + 1
             entry["next_attempt_at"] = time.time() + _backoff_seconds(entry["attempts"])
@@ -135,6 +220,7 @@ def settle_pending(limit: int = 5, *, verbose: bool = False, force: bool = False
             entry["error"] = str(exc)
             entry["next_attempt_at"] = time.time() + _backoff_seconds(entry["attempts"])
             remaining.append(entry)
+            failed += 1
             continue
         total_usd = float(settled_cost["cost"]["total"])
         session_id = str(entry.get("session_id") or "")
@@ -151,8 +237,8 @@ def settle_pending(limit: int = 5, *, verbose: bool = False, force: bool = False
         settled += 1
         if verbose:
             print(f"  {request_id}: ${total_usd:.6f} (payable {settled_cost['billing']['payable_amount']:.6f} USD)")
-    _write_pending(remaining)
-    return {"settled": settled, "pending": len(remaining), "failed": failed}
+    _write_pending(deferred + remaining)
+    return {"settled": settled, "pending": len(deferred) + len(remaining), "failed": failed}
 
 
 def reconcile_ready() -> int:
@@ -168,8 +254,8 @@ def reconcile_ready() -> int:
                 continue
             if not session_id:
                 continue
-            # apply_actual_cost owns both branches: it zeroes a partially-settled
-            # session and publishes the invoice total once the queue is empty.
+            # apply_actual_cost keeps settled subtotal visible while pending and
+            # promotes the session to ``actual`` once the queue is empty.
             if billing.apply_actual_cost(session_id):
                 applied += 1
     except Exception:  # noqa: BLE001
@@ -216,7 +302,7 @@ def _on_post_api_request(**payload: Any) -> None:
             "requested_at": payload.get("started_at") or time.time(),
             # USD component estimates only; token counts stay in ``usage``.
             # The invoice's own breakdown wins whenever it exists.
-            "estimated_cost": {},
+            "estimated_cost": _estimate_cost_parts(model, usage),
             "attempts": 0,
             "status": "pending",
         })
