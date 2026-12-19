@@ -130,6 +130,40 @@ def _estimate_cost_parts(model: str, usage: Any) -> dict[str, Any]:
     return {}
 
 
+def _estimate_from_record(model: str, record: dict[str, Any]) -> dict[str, Any]:
+    """Fallback components for a pending call without a hook-time estimate."""
+    standard = record.get("standard_invoke_record")
+    if not isinstance(standard, dict):
+        basis = record.get("billing_basis")
+        basis = basis if isinstance(basis, dict) else {}
+        usage_obj = basis.get("usage")
+        standard = usage_obj if isinstance(usage_obj, dict) else {}
+        std_amounts = standard.get("std_amounts")
+        if isinstance(std_amounts, dict):
+            standard = {
+                "input_tokens": std_amounts.get("prompt"),
+                "output_tokens": std_amounts.get("completion"),
+                "cache_read_tokens": std_amounts.get("input_cache_read"),
+                "cache_write_tokens": std_amounts.get("input_cache_write"),
+            }
+        else:
+            standard = {}
+    usage = {
+        "input_tokens": standard.get("input_tokens") or 0,
+        "output_tokens": standard.get("output_tokens") or 0,
+        "cache_read_tokens": standard.get("cache_read_tokens") or 0,
+        "cache_write_tokens": standard.get("cache_write_tokens") or 0,
+    }
+    return _estimate_cost_parts(model, usage)
+
+
+def _has_components(estimated: Any) -> bool:
+    if not isinstance(estimated, dict):
+        return False
+    return any(isinstance(estimated.get(key), (int, float)) and estimated.get(key) > 0
+               for key in ("input", "output", "cache_read", "cache_write"))
+
+
 def settle_pending(limit: int = 5, *, verbose: bool = False, force: bool = False,
                    max_pages: int | None = None) -> dict[str, int]:
     """Try to settle queued calls; exact request-id match only.
@@ -214,7 +248,10 @@ def settle_pending(limit: int = 5, *, verbose: bool = False, force: bool = False
         if _already_settled(entry.get("session_id") or "", request_id):
             continue  # settled in an earlier pass; never double-count
         try:
-            settled_cost = billing.settle_record(record, estimated_cost=entry.get("estimated_cost"))
+            estimated = entry.get("estimated_cost")
+            if not _has_components(estimated):
+                estimated = _estimate_from_record(str(entry.get("model") or ""), record)
+            settled_cost = billing.settle_record(record, estimated_cost=estimated)
         except Exception as exc:  # noqa: BLE001
             entry["attempts"] = int(entry.get("attempts") or 0) + 1
             entry["error"] = str(exc)
