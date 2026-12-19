@@ -1,0 +1,11 @@
+name: hepai-portal
+version: 1.0.0
+author: HayabusaC
+description: >-
+  HepAI website SSO (IHEP unified auth) and authoritative billing settlement for
+  the hepai model provider: isolated Chromium captures `hai_refresh`, exchanges it at
+  /api/v1/auths/refresh, refreshes 15 minutes before expiry, matches each
+  call's x-request-id against /apiv2/portal/billing/invoke_records and writes the
+  invoice's payable_amount (CNY x 0.143) as the session's actual cost.
+  Commands: hermes hepai-login | hepai-auth | hepai-settle | hepai-test.
+kind: standalone

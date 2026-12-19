@@ -1,0 +1,5 @@
+name: hepai-provider
+kind: model-provider
+version: 1.0.0
+description: HepAI (IHEP) — live catalogue discovery, CNY price sheet in USD, transport probes
+author: HayabusaC
