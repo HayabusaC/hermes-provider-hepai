@@ -450,19 +450,11 @@ class HepAIProfile(ProviderProfile):
         return None
 
     def api_mode_for_model(self, model: str) -> str | None:
-        """HepAI wire per model family: GPT → Responses, Claude → Messages, else chat."""
-        name = (model or "").strip().lower()
-        if not name:
-            return None
-        if "claude" in name or name.startswith("anthropic/"):
-            return "anthropic_messages"
-        if "gpt" in name or name.startswith("openai/"):
-            return "codex_responses"
-        return "chat_completions"
+        """HepAI wire per model: Claude → Messages, tested GPT → Responses, else chat."""
+        return catalog.api_mode_for_model(model)
 
     def supported_reasoning_efforts(self, model: str | None) -> tuple[str, ...] | None:
-        # HepAI's own capability flags are unreliable (the original forces
-        # ``reasoning: true`` for the same reason). Leave the wire untouched.
+        # HepAI's own capability flags are unreliable; leave the wire untouched.
         return None
 
 

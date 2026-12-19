@@ -721,6 +721,40 @@ def ordered_transports(model_id: str, preferred: str | None = None) -> list[str]
     return native_first
 
 
+#: OpenAI models measured to answer on HepAI ``/apiv2/responses``.
+_OPENAI_RESPONSES_EXACT = frozenset({
+    "gpt-5.4-pro", "gpt-5.5", "gpt-6-luna", "gpt-6-sol",
+})
+_OPENAI_RESPONSES_PREFIXES = ("gpt-5.6-", "gpt-6.1-", "gpt-6.2-", "gpt-6.3-")
+#: OpenAI models measured as chat-only (``/responses`` → MODEL_INTERFACE_UNSUPPORTED).
+_OPENAI_CHAT_ONLY = frozenset({
+    "gpt-4.1", "gpt-4.1-mini", "gpt-4.1-nano", "gpt-4o-mini", "gpt-6-astra",
+})
+
+
+def api_mode_for_model(model_id: str) -> str | None:
+    """Route a model to its wire protocol on HepAI.
+
+    Claude → Anthropic Messages; the measured responses-capable OpenAI models →
+    OpenAI Responses; every other OpenAI model (including tested chat-only
+    ``gpt-4.1*``, ``gpt-4o-mini``, ``gpt-6-astra``) and all non-OpenAI models →
+    Chat Completions.
+    """
+    name = (model_id or "").strip().lower()
+    if not name:
+        return None
+    if "claude" in name or name.startswith("anthropic/"):
+        return "anthropic_messages"
+    base = name.split("/", 1)[1] if name.startswith("openai/") else name
+    if name.startswith("openai/") or base.startswith("gpt-"):
+        if base in _OPENAI_CHAT_ONLY:
+            return "chat_completions"
+        if base in _OPENAI_RESPONSES_EXACT or base.startswith(_OPENAI_RESPONSES_PREFIXES):
+            return "codex_responses"
+        return "chat_completions"
+    return "chat_completions"
+
+
 def choose_supported_transport(model_id: str, results: Sequence[Mapping[str, Any]]) -> str | None:
     supported = {transport_for_endpoint(r["endpoint"]) for r in results if r.get("kind") == "supported"}
     return next((t for t in ordered_transports(model_id) if t in supported), None)

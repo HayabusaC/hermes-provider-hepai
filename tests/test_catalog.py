@@ -348,6 +348,24 @@ class TestModelFilterTests(unittest.TestCase):
         self.assertIn("llm-vl-normal-auto", catalog.EXCLUDED_MODEL_IDS)
         self.assertNotIn("hepai/deepseek-v4.1-flash", catalog.EXCLUDED_MODEL_IDS)
 
+    def test_api_mode_for_model(self) -> None:
+        self.assertEqual(catalog.api_mode_for_model("anthropic/claude-haiku-5-5"), "anthropic_messages")
+        self.assertEqual(catalog.api_mode_for_model("claude-sonnet-5"), "anthropic_messages")
+        for model in (
+            "openai/gpt-5.4-pro", "gpt-5.4-pro", "openai/gpt-5.5",
+            "openai/gpt-5.6-luna", "openai/gpt-5.6-sol", "openai/gpt-5.6-terra",
+            "openai/gpt-6-luna", "openai/gpt-6-sol",
+            "openai/gpt-6.1-sol", "openai/gpt-6.1-terra",
+            "openai/gpt-6.2-astra", "openai/gpt-6.2-sol", "openai/gpt-6.3-astra",
+        ):
+            self.assertEqual(catalog.api_mode_for_model(model), "codex_responses", model)
+        for model in (
+            "openai/gpt-4.1", "openai/gpt-4.1-mini", "openai/gpt-4.1-nano",
+            "openai/gpt-4o-mini", "openai/gpt-6-astra",
+            "hepai/deepseek-v4.1-flash", "google/gemini-4-neon",
+        ):
+            self.assertEqual(catalog.api_mode_for_model(model), "chat_completions", model)
+
     def test_extra_models_get_labels(self) -> None:
         cat: dict = {}
         catalog.label_extra_models(cat)
