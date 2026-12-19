@@ -46,6 +46,10 @@ EXTRA_MODEL_IDS: tuple[str, ...] = (
     "google/gemini-4-hydrogen",
 )
 
+#: Platform routing aliases that are not standalone models. ``llm-vl-normal-auto``
+#: is a ``routing`` pricing entry that forwards to ``deepseek-v4.1-flash-1214``.
+EXCLUDED_MODEL_IDS = frozenset({"llm-vl-normal-auto"})
+
 SPECIFIC_MODEL_KEYWORDS = (
     "BOSS", "COMET", "Reconstruct", "Sensor", "HXMT", "simulation", "NRS", "XRD",
     "BESIII", "HEPS", "Metadata", "xiwu", "filter", "OCLIMAX", "NPD", "Materials", "analysis",
@@ -672,7 +676,10 @@ def discover(
     named_ids = [i for i in unique_ids if has_display_name(catalog.get(i), i)]
     non_demo = exclude_demo_models(named_ids)
     deduplicated = exclude_unqualified_aliases(non_demo)
-    deduplicated = [i for i in deduplicated if not is_test_model(i, catalog.get(i))]
+    deduplicated = [
+        i for i in deduplicated
+        if not is_test_model(i, catalog.get(i)) and i not in EXCLUDED_MODEL_IDS
+    ]
     # Limit repair applies to the five-stage survivor set with both optional
     # class filters ON, regardless of the visibility switches.
     normalized_ids = set(exclude_agent_models(exclude_specific_models(deduplicated, True), True))

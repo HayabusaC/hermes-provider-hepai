@@ -344,6 +344,10 @@ class TestModelFilterTests(unittest.TestCase):
         self.assertTrue(catalog.is_test_model("vendor/x", {"display_label": "Model Test"}))
         self.assertTrue(catalog.is_test_model("vendor/x", {"display_name": ["Test-7B"]}))
 
+    def test_routing_alias_excluded(self) -> None:
+        self.assertIn("llm-vl-normal-auto", catalog.EXCLUDED_MODEL_IDS)
+        self.assertNotIn("hepai/deepseek-v4.1-flash", catalog.EXCLUDED_MODEL_IDS)
+
     def test_extra_models_get_labels(self) -> None:
         cat: dict = {}
         catalog.label_extra_models(cat)
