@@ -348,6 +348,20 @@ class TestModelFilterTests(unittest.TestCase):
         self.assertIn("llm-vl-normal-auto", catalog.EXCLUDED_MODEL_IDS)
         self.assertNotIn("hepai/deepseek-v4.1-flash", catalog.EXCLUDED_MODEL_IDS)
 
+    def test_offline_models_filtered_with_measured_exemption(self) -> None:
+        ids = ["vendor/online", "vendor/offline", "hepai/bge-m3-hybrid", "vendor/unknown", "vendor/missing"]
+        online = {
+            "vendor/online": True,
+            "vendor/offline": False,
+            "hepai/bge-m3-hybrid": False,
+            "vendor/unknown": None,
+        }
+        self.assertEqual(
+            catalog.exclude_offline_models(ids, online),
+            ["vendor/online", "hepai/bge-m3-hybrid", "vendor/unknown", "vendor/missing"],
+        )
+        self.assertEqual(catalog.exclude_offline_models(ids, {}), ids)
+
     def test_api_mode_for_model(self) -> None:
         self.assertEqual(catalog.api_mode_for_model("anthropic/claude-haiku-5-5"), "anthropic_messages")
         self.assertEqual(catalog.api_mode_for_model("claude-sonnet-5"), "anthropic_messages")

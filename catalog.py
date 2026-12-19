@@ -50,6 +50,11 @@ EXTRA_MODEL_IDS: tuple[str, ...] = (
 #: is a ``routing`` pricing entry that forwards to ``deepseek-v4.1-flash-1214``.
 EXCLUDED_MODEL_IDS = frozenset({"llm-vl-normal-auto"})
 
+#: Anonymous HAI model catalogue with DDF runtime status (``runtime.online``).
+HEPAI_MODEL_CATALOG_URL = "https://ai.ihep.ac.cn/api/v1/model-catalog?resource_type=model&include_runtime=true"
+#: Measured models whose ``runtime.online=false`` flag is stale but whose endpoint works.
+OFFLINE_MODEL_EXEMPTIONS = frozenset({"hepai/bge-m3-hybrid"})
+
 SPECIFIC_MODEL_KEYWORDS = (
     "BOSS", "COMET", "Reconstruct", "Sensor", "HXMT", "simulation", "NRS", "XRD",
     "BESIII", "HEPS", "Metadata", "xiwu", "filter", "OCLIMAX", "NPD", "Materials", "analysis",
@@ -572,6 +577,33 @@ def fetch_cloud_models(timeout: float = DETAIL_TIMEOUT) -> list[dict[str, Any]]:
     return records
 
 
+def fetch_online_models(timeout: float = 8.0) -> dict[str, bool | None]:
+    """``runtime.online`` per model from the HAI catalogue; {} on any failure."""
+    try:
+        data = _get_json(HEPAI_MODEL_CATALOG_URL, timeout=timeout)
+    except Exception:  # noqa: BLE001 - availability enrichment is best-effort
+        return {}
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return {}
+    online: dict[str, bool | None] = {}
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+            continue
+        runtime = item.get("runtime")
+        value = runtime.get("online") if isinstance(runtime, dict) else None
+        online[item["id"]] = value if isinstance(value, bool) else None
+    return online
+
+
+def exclude_offline_models(ids: Sequence[str], online: Mapping[str, bool | None]) -> list[str]:
+    """Drop models whose live runtime status is unchecked-offline (with measured exemptions)."""
+    if not online:
+        return list(ids)
+    return [model_id for model_id in ids
+            if online.get(model_id) is not False or model_id in OFFLINE_MODEL_EXEMPTIONS]
+
+
 def fetch_api_models(api_key: str | None, *, base_url: str = HEPAI_BASE_URL,
                      timeout: float = DETAIL_TIMEOUT) -> list[dict[str, Any]] | None:
     """``GET /apiv2/models`` — the authoritative key-scoped model list."""
@@ -685,6 +717,7 @@ def discover(
     normalized_ids = set(exclude_agent_models(exclude_specific_models(deduplicated, True), True))
     visible = exclude_specific_models(deduplicated, filter_specific)
     visible = exclude_agent_models(visible, filter_agent)
+    visible = exclude_offline_models(visible, fetch_online_models())
 
     models = [
         record_to_model(model_id, catalog.get(model_id), model_id in normalized_ids)
