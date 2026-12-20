@@ -36,7 +36,7 @@
 - **模型价格**：`list_cloud_models` 里 `deepseek-v4.1-flash` 等大量模型 `input/output_price_per_mtoken` 为 null（140 条仅 17 条有价）；真实价格在登录后的 `cloud_models_details.model_pricing.pricing_details`：
   - 新格式 `schema_version: 3`：`rates = {"input": {"price": "2", "per": 1000000, "unit": "token"}, "output": {"price": "8", ...}, "input_cache_read": {"price": "0.04", ...}, "input_cache_write": {"price": "2", ...}}`，折扣在 `model_pricing.discount_rate`（deepseek-v4.1-flash=0.3）；
   - 部分模型仍用旧扁平原字段（`input_cost_per_million_tokens` 等，hydrogen 为例）；两种格式 `catalog.py` 的 `_per_million()` 都兼容。
-  - 换算：`CNY × discount_rate × 0.143` USD/M（deepseek-v4.1-flash 实测 input 0.0858 / output 0.3432 / cache_read 0.001716）。
+  - 换算：`CNY × discount_rate / 7` 存入 USD 账本（展示 ×7；deepseek-v4.1-flash 实测 native CNY input 0.6 / output 2.4 / cache_read 0.012，账本值 input 0.085714 / output 0.342857 / cache_read 0.001714）。
 - **账单记录** `/apiv2/portal/billing/invoke_records`：响应封套仍是 `items/total/page/page_size`；record 原字段都在，新增 `api_key, duration, final_worker_address, funding_sources, retry_count, request_channel, resource_type, is_billing_failed, username`；`remarks` 扩到 53 字段；`std_amounts` 新增 audio/image/video/web_search/web_fetch 等键 —— 向后兼容，`billing.settle_record()` 对旧缓存 1208 条与实时记录均成功。
 - **SSO**：`~/.hermes/hepai-sso.json` 只能用合法 JSON（曾出现尾部多余 `}` 导致 `load_credentials` 失败，已修复）；access token 1h 过期，refresh cookie 也会过期（401 后需 `hermes hepai-login` 重新登录）。登录后 worker 会自动结算；旧的 11 月遗留 23 条在平台窗口查不到对应 invoice，已从 pending 清理。
 - **request-id 捕获**：依赖 hepai 插件 `_ids_module()` 找到伴侣 `hepai-portal/ids.py`；原路径只按源码树相对路径，运行时快照 `~/.hermes/runtime/provider-plugins/owned-*/…/hepai/` 下找不到 → `ids.jsonl` 长期为空。已加 `$HERMES_HOME/plugins/hepai-portal/ids.py` 回退（`_website_token()` 的 `sso.py` 查找同样修复）。

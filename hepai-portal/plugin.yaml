@@ -6,6 +6,6 @@ description: >-
   the hepai model provider: isolated Chromium captures `hai_refresh`, exchanges it at
   /api/v1/auths/refresh, refreshes 15 minutes before expiry, matches each
   call's x-request-id against /apiv2/portal/billing/invoke_records and writes the
-  invoice's payable_amount (CNY x 0.143) as the session's actual cost.
+  invoice's native payable_amount (CNY) stored as CNY/7 so ×7 display is exact.
   Commands: hermes hepai-login | hepai-auth | hepai-settle | hepai-test.
 kind: standalone

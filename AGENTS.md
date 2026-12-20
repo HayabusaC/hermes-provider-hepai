@@ -9,7 +9,7 @@ This repository is a Hermes Agent **model-provider plugin** (`hepai-provider`) p
 - Model IDs on the wire are **never rewritten** (`hepai/deepseek-v4.1-flash` stays as-is).
 - Discovery order: `/apiv2/models` → cloud list fallback → `EXTRA_MODEL_IDS` (hidden callable models) → `cloud_models_details` enrichment → merge cloud → details → api → filters (name / demo / alias / test / Specific / Agent) → limit repair → mapping → sort.
 - `Dr` is matched at word start or CamelCase boundary; test filter matches delimiter token `test` (not `latest`).
-- Pricing is CNY: `CNY/M × model_pricing.discount_rate × 0.143` USD/M; support legacy flat fields and schema v3 `rates` objects. Never add `internal_reasoning` on top of `std_amounts.completion`.
+- Pricing is CNY: `CNY/M × model_pricing.discount_rate / 7` in the USD ledger (displayed as native CNY via × 7); support legacy flat fields and schema v3 `rates` objects. Never add `internal_reasoning` on top of `std_amounts.completion`.
 - Settlement is fail-closed: exact `remarks.request_id` match, finite `payable_amount` required, idempotent write-back.
 - Do not commit credentials (`.env`, `hepai-sso.json`, tokens); never log API keys.
 

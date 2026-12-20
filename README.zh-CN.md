@@ -16,7 +16,7 @@
 - HaiDDF 源码：<https://github.com/stcapo/hai-ddf>
 - 平台介绍与教程：<https://indico.ihep.ac.cn/event/30798/>
 
-HepAI 金额单位是人民币（CNY）：目录价、`original_price`、`discount_amount`、`payable_amount` 以及 `cost_breakdown.*.cost`。插件写入 Hermes 时按 `CNY × 0.143` 换算为 USD；token 数量、ID 与 `total_discount_rate` 保持原值。
+HepAI 金额单位是人民币（CNY）：目录价、`original_price`、`discount_amount`、`payable_amount` 以及 `cost_breakdown.*.cost`。插件写入 Hermes 账本时按 `CNY / 7` 存为 USD 字段，展示时 × 7 精确还原原生人民币；token 数量、ID 与 `total_discount_rate` 保持原值。
 
 ## 仓库结构
 
@@ -139,7 +139,7 @@ plugins:
 | `context_window` / `max_tokens` | `context_window` + `max_output_tokens`（兼容嵌套 `limitations`） |
 | 占位修复 | `8192/2048` 或 `<1024` 的 K-token 占位值（如 128/256）：优先查 Hermes 本地 models.dev（别名 `moonshot→moonshotai`、`aliyun→alibaba`、`zhipu→zhipuai`、`deepseek-ai→deepseek`），无记录再 ×1000；`max_out=0` 回退 `min(32768, ctx)` |
 | `reasoning` | 目录 `reasoning` + models.dev；可由 model-manager 插件的能力 override 修正 |
-| `cost` | CNY/M × `model_pricing.discount_rate` × 0.143 USD/M；同时支持旧扁平原字段与 schema v3 `rates: {input|output|input_cache_read|input_cache_write: {price, per, unit}}` |
+| `cost` | CNY/M × `model_pricing.discount_rate` / 7 存入 USD 账本（展示时 × 7 还原原生 CNY）；同时支持旧扁平原字段与 schema v3 `rates: {input|output|input_cache_read|input_cache_write: {price, per, unit}}` |
 
 缓存：`~/.hermes/cache/hepai-catalog.json`（TTL 6 h），删除或运行 `hermes hepai-refresh` 强制刷新。`hepai-catalog.json`、`provider_models_cache.json` 与 `cloud_models_details` 的能力字段可能互相矛盾——见 [MAINTENANCE.md](MAINTENANCE.md) §2 的逐条记录与 model-manager 插件维护的 58 条 override（`~/.hermes/plugin-data/model-manager/overrides.json`）。
 
@@ -160,7 +160,7 @@ plugins:
 1. provider 包装 OpenAI client：每次响应的 `x-request-id` / `x-trace-id` 写入共享 JSONL 队列 `~/.hermes/cache/hepai-billing/ids.jsonl`。
 2. 每次 API 调用结束，portal 的 `post_api_request` hook 消费 id，入队 `pending.json`，后台 worker 结算。
 3. 结算按 `requested_at ± 1 天` 查询 `POST /apiv2/portal/billing/invoke_records`，**只接受** `remarks.request_id` 精确匹配（有 `trace_id` 时同时核对），不做任何近似匹配。
-4. `billing.settle_record` 要求有限 `payable_amount`；CNY × 0.143 换算；写 sidecar `~/.hermes/cache/hepai-billing/<session>.json`；当该会话没有 pending 调用时把 `sessions.actual_cost_usd` 写为 `actual` / `provider_cost_api`（幂等 SET，不累加）。
+4. `billing.settle_record` 要求有限 `payable_amount`；按 `CNY / 7` 存入 USD 账本（展示时 × 7 还原原生 CNY）；写 sidecar `~/.hermes/cache/hepai-billing/<session>.json`；当该会话没有 pending 调用时把 `sessions.actual_cost_usd` 写为 `actual` / `provider_cost_api`（幂等 SET，不累加）。
 
 实测账单 JSON（2026-12-19）：`invoke_records` 封套不变（`items/total/page/page_size`）；record 原字段保留并新增 `api_key, duration, final_worker_address, funding_sources, retry_count, request_channel, resource_type, is_billing_failed, username`；`remarks` 扩到 53 字段；`std_amounts` 新增 audio/image/video/web_search/web_fetch。旧缓存 1208 条与实时记录均可解析。
 

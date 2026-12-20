@@ -3,7 +3,7 @@
 * five-stage filter order (display name -> ``demo`` -> unqualified alias ->
   Specific -> Agent, plus the test filter) with exact-ID exemptions,
 * field-level shallow merge in cloud -> website-details -> API-key order,
-* CNY -> USD conversion at ``0.143`` with ``model_pricing.discount_rate``,
+* CNY ledger conversion ``CNY / 7`` with ``model_pricing.discount_rate`` so ×7 display recovers native CNY,
 * placeholder-limit repair (``8192/2048``, K-token values) with local
   models.dev metadata preferred where available.
 """

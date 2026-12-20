@@ -16,7 +16,7 @@ This repository is the **Hermes Agent plugin** for HepAI. It registers the `hepa
 - HaiDDF source: <https://github.com/stcapo/hai-ddf>
 - HepAI tutorial: <https://indico.ihep.ac.cn/event/30798/>
 
-HepAI monetary values are CNY: catalogue prices, `original_price`, `discount_amount`, `payable_amount`, and all `cost_breakdown.*.cost`. The plugin writes USD to Hermes using `CNY × 0.143`. Token counts, IDs and `total_discount_rate` retain their original values.
+HepAI monetary values are CNY: catalogue prices, `original_price`, `discount_amount`, `payable_amount`, and all `cost_breakdown.*.cost`. The plugin stores USD-ledger values as `CNY / 7` so the fork's CNY display (`USD × 7`) recovers native CNY exactly. Token counts, IDs and `total_discount_rate` retain their original values.
 
 ## Repository layout
 
@@ -143,7 +143,7 @@ Models whose IDs are in `catalog.EXTRA_MODEL_IDS` are pinned ahead of the live c
 | `context_window` / `max_tokens` | `context_window` + `max_output_tokens` (nested `limitations` also read) |
 | placeholder pair | `8192/2048` or K-token values `<1024` (e.g. `128`, `256`): first try Hermes' local models.dev registry (provider aliases `moonshot→moonshotai`, `aliyun→alibaba`, `zhipu→zhipuai`, `deepseek-ai→deepseek`); else ×1000 repair; missing output → `min(32768, ctx)` |
 | `reasoning` | catalogue `reasoning` + models.dev metadata (capability overrides allowed from the model-manager plugin) |
-| `cost` | CNY/M × `model_pricing.discount_rate` × 0.143 USD/M. Supports both legacy flat fields (`input_cost_per_million_tokens`) and schema v3 `rates: {input|output|input_cache_read|input_cache_write: {price, per, unit}}` |
+| `cost` | CNY/M × `model_pricing.discount_rate` / 7 in the USD ledger (displayed as native CNY via × 7). Supports both legacy flat fields (`input_cost_per_million_tokens`) and schema v3 `rates: {input|output|input_cache_read|input_cache_write: {price, per, unit}}` |
 
 Cache: `~/.hermes/cache/hepai-catalog.json` (TTL 6 h). Delete it (or run `hermes hepai-refresh`) to force discovery. `hepai-catalog.json`, `provider_models_cache.json` and `cloud_models_details` details may disagree on capability metadata — see [MAINTENANCE.md](MAINTENANCE.md) §2 for observed platform inconsistencies and the 58 manual overrides maintained in the separate `model-manager` plugin (`~/.hermes/plugin-data/model-manager/overrides.json`).
 
@@ -164,7 +164,7 @@ Cache: `~/.hermes/cache/hepai-catalog.json` (TTL 6 h). Delete it (or run `hermes
 1. Provider calls wrap the OpenAI client: every response's `x-request-id` / `x-trace-id` go to a shared JSONL queue (`~/.hermes/cache/hepai-billing/ids.jsonl`).
 2. On each completed API call the portal hook consumes the id, enqueues a pending record (`pending.json`) and a daemon worker settles.
 3. Settlement queries `POST /apiv2/portal/billing/invoke_records` over `requested_at ± 1 day`, accepting **only** an exact `remarks.request_id` (and `trace_id` when known) match; no heuristic matching.
-4. `billing.settle_record` requires a finite `payable_amount`; converts CNY × 0.143; writes a sidecar `~/.hermes/cache/hepai-billing/<session>.json`; sets `sessions.actual_cost_usd` / `cost_status='actual'` / `cost_source='provider_cost_api'` once the session has no pending calls (idempotent SET, never double counts).
+4. `billing.settle_record` requires a finite `payable_amount`; stores `CNY / 7` in the USD ledger (displayed × 7 as native CNY); writes a sidecar `~/.hermes/cache/hepai-billing/<session>.json`; sets `sessions.actual_cost_usd` / `cost_status='actual'` / `cost_source='provider_cost_api'` once the session has no pending calls (idempotent SET, never double counts).
 
 Observed billing JSON (verified 2026-12-19): `invoke_records` envelope unchanged (`items/total/page/page_size`); records keep old keys and add `api_key, duration, final_worker_address, funding_sources, retry_count, request_channel, resource_type, is_billing_failed, username`; `remarks` expanded to 53 fields; `std_amounts` adds audio/image/video/web_search/web_fetch keys. Legacy cache (1208 records) + live records both parse.
 
