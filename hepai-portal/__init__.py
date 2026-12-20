@@ -5,8 +5,9 @@ Companion plugin to the ``hepai`` model-provider profile. It provides:
 * ``/login hepai-website-sso`` — isolated Chromium, ``hai_refresh`` capture,
   ``POST /api/v1/auths/refresh``, JWT refresh 15 minutes before expiry;
 * the exact-ID billing lookup over ``/apiv2/portal/billing/invoke_records``;
-* settlement of each HepAI call: ``payable_amount`` (CNY) × 0.143 becomes the
-  session's ``actual_cost_usd``, with the per-group breakdown in a sidecar.
+* settlement of each HepAI call: native ``payable_amount`` (CNY) is stored in the
+  USD ledger as CNY / 7 so the fork's CNY display (USD × 7) is exact, with the
+  per-group breakdown in a sidecar.
 
 Entry points: ``hermes hepai-login|hepai-auth|hepai-settle|hepai-test`` and the
 in-session ``/hepai-auth``, ``/hepai-settle``, ``/hepai-test``.
@@ -273,7 +274,9 @@ def settle_pending(limit: int = 5, *, verbose: bool = False, force: bool = False
         billing.apply_actual_cost(session_id)  # SET from sidecar total: idempotent
         settled += 1
         if verbose:
-            print(f"  {request_id}: ¥{total_usd * 7:.6f} (payable ¥{settled_cost['billing']['payable_amount'] * 7:.6f})")
+            rate = float(settled_cost["billing"].get("exchange_rate") or HEPAI_CNY_TO_USD)
+            payable_cny = settled_cost["billing"]["payable_amount"] / rate
+            print(f"  {request_id}: ¥{total_usd / rate:.6f} (payable ¥{payable_cny:.6f})")
     _write_pending(deferred + remaining)
     return {"settled": settled, "pending": len(deferred) + len(remaining), "failed": failed}
 
@@ -515,7 +518,7 @@ def _cli_settle(_args: Any) -> int:
 
 
 def _cli_bill(args: Any) -> int:
-    """Authoritative settled amounts from the sidecars (and the session row they feed)."""
+    """Authoritative settled amounts from the sidecars (native CNY via record exchange rate)."""
     want = getattr(args, "session", None)
     rows = []
     for path in sorted(billing.billing_dir().glob("*.json")):
@@ -529,18 +532,28 @@ def _cli_bill(args: Any) -> int:
         if want and want not in session_id:
             continue
         records = data.get("records") or {}
-        total = sum(float((e.get("cost") or {}).get("total") or 0) for e in records.values() if isinstance(e, dict))
-        cny = sum(float((e.get("billing") or {}).get("payable_amount") or 0)/HEPAI_CNY_TO_USD
-                  for e in records.values() if isinstance(e, dict))
+        total_usd = 0.0
+        payable_cny = 0.0
+        actual_cny = 0.0
+        for e in records.values():
+            if not isinstance(e, dict):
+                continue
+            billing_meta = e.get("billing") or {}
+            rate = float(billing_meta.get("exchange_rate") or HEPAI_CNY_TO_USD)
+            total = float((e.get("cost") or {}).get("total") or 0)
+            payable = float(billing_meta.get("payable_amount") or 0)
+            total_usd += total
+            payable_cny += payable / rate
+            actual_cny += total / rate
         models = sorted({str(e.get("model")) for e in records.values() if isinstance(e, dict)})
-        rows.append((session_id, len(records), ",".join(models), cny, total))
+        rows.append((session_id, len(records), ",".join(models), payable_cny, actual_cny))
     if not rows:
         print("没有已结算记录（先跑 hermes hepai-settle）")
         return 0
     print(f"{'session':<40} {'n':>3} {'payable CNY':>12} {'actual CNY':>12}  模型")
-    for session_id, count, models, cny, total in sorted(rows, key=lambda r: -r[4]):
-        print(f"{session_id:<40} {count:>3} {cny:>12.6f} {total * 7:>12.8f}  {models}")
-    print(f"\n合计 payable {sum(r[3] for r in rows):.6f} CNY  /  actual ¥{sum(r[4] for r in rows) * 7:.8f}")
+    for session_id, count, models, cny, actual_cny in sorted(rows, key=lambda r: -r[4]):
+        print(f"{session_id:<40} {count:>3} {cny:>12.6f} {actual_cny:>12.8f}  {models}")
+    print(f"\n合计 payable {sum(r[3] for r in rows):.6f} CNY  /  actual ¥{sum(r[4] for r in rows):.8f}")
     return 0
 
 

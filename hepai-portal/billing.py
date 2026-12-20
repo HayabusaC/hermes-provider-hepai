@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import Any, Mapping
 
-HEPAI_CNY_TO_USD = 0.143
+HEPAI_CNY_TO_USD = 1.0 / 7.0
 
 
 def _object(value: Any) -> dict[str, Any]:

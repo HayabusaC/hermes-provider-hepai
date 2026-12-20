@@ -1,6 +1,6 @@
 """Acceptance tests for HepAI billing normalization.
 
-The authoritative total is ``payable_amount × 0.143``, token groups come from
+The authoritative total is ``payable_amount × (1/7)``, token groups come from
 ``standard_invoke_record`` before any breakdown, ``internal_reasoning`` merges
 into the output bucket, and a record without ``payable_amount`` is refused.
 """
@@ -53,10 +53,10 @@ class StandardRecordTests(unittest.TestCase):
         self.assertEqual(out["usage"]["reasoning"], 22)
         self.assertEqual(out["usage"]["cache_read"], 25344)
         self.assertEqual(out["usage"]["total"], 15118 + 102 + 25344)
-        self.assertAlmostEqual(out["cost"]["total"], 0.031052 * 0.143, places=12)
-        # component costs: CNY × discount rate × 0.143
-        self.assertAlmostEqual(out["cost"]["input"], 30236e-6 * 0.8 * 0.143, places=12)
-        self.assertAlmostEqual(out["cost"]["output"], (816e-6 + 176e-6) * 0.8 * 0.143, places=12)
+        self.assertAlmostEqual(out["cost"]["total"], 0.031052 * billing.HEPAI_CNY_TO_USD, places=12)
+        # component costs: CNY × discount rate × (1/7)
+        self.assertAlmostEqual(out["cost"]["input"], 30236e-6 * 0.8 * billing.HEPAI_CNY_TO_USD, places=12)
+        self.assertAlmostEqual(out["cost"]["output"], (816e-6 + 176e-6) * 0.8 * billing.HEPAI_CNY_TO_USD, places=12)
         self.assertEqual(out["billing"]["total_discount_rate"], 0.8)
         self.assertEqual(out["billing"]["currency"], "USD")
 
@@ -90,7 +90,7 @@ class StandardRecordTests(unittest.TestCase):
         out = billing.settle_record(record, estimated_cost={
             "input": 0.06, "output": 0.03, "cache_read": 0.03, "cache_write": 0.0, "total": 0.12,
         })
-        total = 1.0 * 0.143
+        total = 1.0 * billing.HEPAI_CNY_TO_USD
         self.assertAlmostEqual(out["cost"]["total"], total, places=12)
         comp_sum = sum(out["cost"][k] for k in ("input", "output", "cache_read", "cache_write"))
         self.assertAlmostEqual(comp_sum, total, places=12)
@@ -103,7 +103,7 @@ class StandardRecordTests(unittest.TestCase):
             "billing_basis": {"total_discount_rate": 0.3, "cost_breakdown": {}},
         }
         out = billing.settle_record(record)
-        self.assertAlmostEqual(out["cost"]["total"], 0.143, places=12)
+        self.assertAlmostEqual(out["cost"]["total"], billing.HEPAI_CNY_TO_USD, places=12)
         self.assertEqual(sum(out["cost"][k] for k in ("input", "output", "cache_read", "cache_write")), 0.0)
 
     def test_estimate_components_uses_usage_and_rates(self) -> None:
@@ -134,9 +134,9 @@ class LegacyRecordTests(unittest.TestCase):
         self.assertEqual(out["usage"]["input"], 100)
         self.assertEqual(out["usage"]["output"], 40)
         self.assertEqual(out["usage"]["reasoning"], 10)
-        self.assertAlmostEqual(out["cost"]["total"], 1.0 * 0.143, places=12)
-        self.assertAlmostEqual(out["cost"]["input"], 200e-6 * 0.5 * 0.143, places=12)
-        self.assertAlmostEqual(out["cost"]["output"], (320e-6 + 80e-6) * 0.5 * 0.143, places=12)
+        self.assertAlmostEqual(out["cost"]["total"], 1.0 * billing.HEPAI_CNY_TO_USD, places=12)
+        self.assertAlmostEqual(out["cost"]["input"], 200e-6 * 0.5 * billing.HEPAI_CNY_TO_USD, places=12)
+        self.assertAlmostEqual(out["cost"]["output"], (320e-6 + 80e-6) * 0.5 * billing.HEPAI_CNY_TO_USD, places=12)
 
     def test_no_breakdown_and_no_standard_is_refused(self) -> None:
         with self.assertRaises(ValueError):

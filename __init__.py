@@ -9,7 +9,8 @@ diagnostics:
 * the five-stage filter (display name, ``demo``, unqualified alias, Specific,
   Agent, plus the test filter) with the two exact-ID exemptions, both class
   filters controlled by config;
-* catalogue price mapping ``CNY × discount_rate × 0.143`` per million tokens;
+* native CNY pricing is stored in the USD ledger as CNY / 7 (so CNY display, USD × 7,
+  recovers the platform price exactly) with ``model_pricing.discount_rate``;
 * the ``8192/2048`` placeholder-limit repair, the ``<=1024`` K-token fix and
   the ``128000``/``32768`` fallbacks, preferring local models.dev metadata;
 * the three-endpoint transport diagnostic (``/apiv2/responses``,
@@ -401,16 +402,15 @@ class HepAIProfile(ProviderProfile):
         if discount != 1.0:
             amount = amount * Decimal(str(discount))
             notes = (
-                f"HepAI list price x account discount {discount:g} x CNY->USD {HEPAI_CNY_TO_USD}"
-                "; still an estimate, not the invoice payable_amount.",
+                "HepAI native CNY price is shown in CNY; still an estimate, not the invoice payable_amount.",
             )
-            version = f"hepai-catalog@CNY*{HEPAI_CNY_TO_USD}*{discount:g}"
+            version = f"hepai-catalog@CNY/{1 / HEPAI_CNY_TO_USD:g}*{discount:g}"
         else:
             notes = (
-                "HepAI list price (CNY x 0.143); no account discount configured, "
+                "HepAI native CNY list price; no account discount configured, "
                 "so this OVERSTATES a discounted invoice.",
             )
-            version = f"hepai-catalog@CNY*{HEPAI_CNY_TO_USD}"
+            version = f"hepai-catalog@CNY/{1 / HEPAI_CNY_TO_USD:g}"
 
         return CostResult(
             amount_usd=amount,

@@ -26,8 +26,9 @@ HEPAI_WEBSITE_LOGIN_URL = f"{HEPAI_WEBSITE_ORIGIN}/oauth/ihep/login"
 HEPAI_MODEL_DETAILS_URL = f"{HEPAI_WEBSITE_ORIGIN}/apiv2/portal/model/cloud_models_details"
 HEPAI_CLOUD_MODELS_URL = f"{HEPAI_BASE_URL}/portal/model/list_cloud_models"
 
-#: HepAI prices are quoted in CNY; every USD figure in this module is CNY * this.
-HEPAI_CNY_TO_USD = 0.143
+#: HepAI prices are quoted in CNY; the canonical USD ledger stores CNY / 7 so the
+#: fork's CNY display (USD × 7) recovers the platform's native CNY exactly.
+HEPAI_CNY_TO_USD = 1.0 / 7.0
 
 REQUIRED_CONTEXT_FALLBACK = 128_000
 REQUIRED_OUTPUT_FALLBACK = 16_384
