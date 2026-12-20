@@ -273,7 +273,7 @@ def settle_pending(limit: int = 5, *, verbose: bool = False, force: bool = False
         billing.apply_actual_cost(session_id)  # SET from sidecar total: idempotent
         settled += 1
         if verbose:
-            print(f"  {request_id}: ${total_usd:.6f} (payable {settled_cost['billing']['payable_amount']:.6f} USD)")
+            print(f"  {request_id}: ¥{total_usd * 7:.6f} (payable ¥{settled_cost['billing']['payable_amount'] * 7:.6f})")
     _write_pending(deferred + remaining)
     return {"settled": settled, "pending": len(deferred) + len(remaining), "failed": failed}
 
@@ -537,10 +537,10 @@ def _cli_bill(args: Any) -> int:
     if not rows:
         print("没有已结算记录（先跑 hermes hepai-settle）")
         return 0
-    print(f"{'session':<40} {'n':>3} {'payable CNY':>12} {'actual USD':>12}  模型")
+    print(f"{'session':<40} {'n':>3} {'payable CNY':>12} {'actual CNY':>12}  模型")
     for session_id, count, models, cny, total in sorted(rows, key=lambda r: -r[4]):
-        print(f"{session_id:<40} {count:>3} {cny:>12.6f} {total:>12.8f}  {models}")
-    print(f"\n合计 payable {sum(r[3] for r in rows):.6f} CNY  /  actual ${sum(r[4] for r in rows):.8f}")
+        print(f"{session_id:<40} {count:>3} {cny:>12.6f} {total * 7:>12.8f}  {models}")
+    print(f"\n合计 payable {sum(r[3] for r in rows):.6f} CNY  /  actual ¥{sum(r[4] for r in rows) * 7:.8f}")
     return 0
 
 
